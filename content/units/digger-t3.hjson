@@ -1,0 +1,56 @@
+{
+  "type": "mech",
+  "localizedName": "Borer",
+  "description": "Tunnel machine. Cuts a 2x3 (width x length) tunnel.",
+  "details": "Upgraded from the previous digger in the Multiplicative Reconstructor. Select diggers, press PATH, tap rocks to draw a route, press DIG. Bigger diggers go first, teams on the same route queue up. A digger keeps its unused drill length and breaks apart only when the drill is fully worn out.",
+  "health": 900,
+  "speed": 0.7,
+  "hitSize": 22,
+  "rotateSpeed": 3,
+  "canAttack": true,
+  "mechStepParticles": false,
+  "shadowElevation": 0.3,
+  "mechSideSway": 0,
+  "mechFrontSway": 0,
+  "armor": 8,
+  "requirements": {
+    "block": "multiplicative-reconstructor",
+    "previous": "digger-t2"
+  },
+  "outlines": false,
+  "targetAir": false,
+  "weapons": [
+    {
+      "name": "drill-t3",
+      "x": 0,
+      "y": 10.0,
+      "shootY": 5.0,
+      "mirror": false,
+      "rotate": false,
+      "top": false,
+      "layerOffset": -1,
+      "recoil": 0,
+      "reload": 30,
+      "shootCone": 35,
+      "shootSound": "none",
+      "ejectEffect": "none",
+      "bullet": {
+        "type": "BulletType",
+        "speed": 0,
+        "lifetime": 1,
+        "instantDisappear": true,
+        "damage": 0,
+        "splashDamage": 55.0,
+        "splashDamageRadius": 16.0,
+        "rangeOverride": 22,
+        "collidesAir": false,
+        "hitEffect": "mine",
+        "despawnEffect": "none",
+        "shootEffect": "none",
+        "smokeEffect": "none",
+        "hitShake": 0
+      }
+    }
+  ],
+  "research": {"parent": "digger-t2", "requirements": ["silicon/4000", "titanium/3000", "thorium/1500", "metaglass/1500"]}
+}

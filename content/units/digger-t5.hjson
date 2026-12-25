@@ -1,0 +1,56 @@
+{
+  "type": "mech",
+  "localizedName": "Leviathan",
+  "description": "Tunnel machine. Cuts a 4x6 (width x length) tunnel.",
+  "details": "Upgraded from the previous digger in the Tetrative Reconstructor. Select diggers, press PATH, tap rocks to draw a route, press DIG. Bigger diggers go first, teams on the same route queue up. A digger keeps its unused drill length and breaks apart only when the drill is fully worn out.",
+  "health": 7000,
+  "speed": 0.5,
+  "hitSize": 40,
+  "rotateSpeed": 3,
+  "canAttack": true,
+  "mechStepParticles": false,
+  "shadowElevation": 0.45,
+  "mechSideSway": 0,
+  "mechFrontSway": 0,
+  "armor": 18,
+  "requirements": {
+    "block": "tetrative-reconstructor",
+    "previous": "digger-t4"
+  },
+  "outlines": false,
+  "targetAir": false,
+  "weapons": [
+    {
+      "name": "drill-t5",
+      "x": 0,
+      "y": 23.5,
+      "shootY": 11.5,
+      "mirror": false,
+      "rotate": false,
+      "top": false,
+      "layerOffset": -1,
+      "recoil": 0,
+      "reload": 30,
+      "shootCone": 35,
+      "shootSound": "none",
+      "ejectEffect": "none",
+      "bullet": {
+        "type": "BulletType",
+        "speed": 0,
+        "lifetime": 1,
+        "instantDisappear": true,
+        "damage": 0,
+        "splashDamage": 300.0,
+        "splashDamageRadius": 24.0,
+        "rangeOverride": 42,
+        "collidesAir": false,
+        "hitEffect": "mine",
+        "despawnEffect": "none",
+        "shootEffect": "none",
+        "smokeEffect": "none",
+        "hitShake": 0
+      }
+    }
+  ],
+  "research": {"parent": "digger-t4", "requirements": ["silicon/15000", "thorium/8000", "plastanium/5000", "surge-alloy/3000", "phase-fabric/2500"]}
+}

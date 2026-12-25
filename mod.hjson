@@ -1,0 +1,6 @@
+name: "tunnel-digger"
+displayName: "Tunnel Factory"
+author: "Bros2Man"
+description: "Tunnel Factory adds 5 tracked drilling machines that cut tunnels through mountains, opening new routes for conveyors and troops. Build the Mole in the Drill Hangar and upgrade it in reconstructors. Select diggers, PATH, draw on the rock, DIG. INFO shows unit stats, DELETE removes selected diggers."
+version: "15.0"
+minGameVersion: 154

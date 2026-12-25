@@ -1,0 +1,27 @@
+{
+  "type": "UnitFactory",
+  "localizedName": "Drill Hangar",
+  "description": "Produces the Mole tunnel digger. Upgrade it in reconstructors.",
+  "size": 3,
+  "category": "units",
+  "requirements": [
+    "copper/50",
+    "lead/120",
+    "silicon/80"
+  ],
+  "plans": [
+    {
+      "unit": "digger-t1",
+      "time": 2400,
+      "requirements": [
+        "silicon/100",
+        "lead/200",
+        "titanium/100"
+      ]
+    }
+  ],
+  "consumes": {
+    "power": 1.2
+  },
+  "research": {"parent": "ground-factory", "requirements": ["copper/600", "lead/800", "silicon/500"]}
+}

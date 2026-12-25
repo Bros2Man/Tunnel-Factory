@@ -1,0 +1,56 @@
+{
+  "type": "mech",
+  "localizedName": "Mammoth",
+  "description": "Tunnel machine. Cuts a 4x4 (width x length) tunnel.",
+  "details": "Upgraded from the previous digger in the Exponential Reconstructor. Select diggers, press PATH, tap rocks to draw a route, press DIG. Bigger diggers go first, teams on the same route queue up. A digger keeps its unused drill length and breaks apart only when the drill is fully worn out.",
+  "health": 2500,
+  "speed": 0.6,
+  "hitSize": 24,
+  "rotateSpeed": 3,
+  "canAttack": true,
+  "mechStepParticles": false,
+  "shadowElevation": 0.35,
+  "mechSideSway": 0,
+  "mechFrontSway": 0,
+  "armor": 12,
+  "requirements": {
+    "block": "exponential-reconstructor",
+    "previous": "digger-t3"
+  },
+  "outlines": false,
+  "targetAir": false,
+  "weapons": [
+    {
+      "name": "drill-t4",
+      "x": 0,
+      "y": 15.75,
+      "shootY": 7.25,
+      "mirror": false,
+      "rotate": false,
+      "top": false,
+      "layerOffset": -1,
+      "recoil": 0,
+      "reload": 30,
+      "shootCone": 35,
+      "shootSound": "none",
+      "ejectEffect": "none",
+      "bullet": {
+        "type": "BulletType",
+        "speed": 0,
+        "lifetime": 1,
+        "instantDisappear": true,
+        "damage": 0,
+        "splashDamage": 130.0,
+        "splashDamageRadius": 20.0,
+        "rangeOverride": 30,
+        "collidesAir": false,
+        "hitEffect": "mine",
+        "despawnEffect": "none",
+        "shootEffect": "none",
+        "smokeEffect": "none",
+        "hitShake": 0
+      }
+    }
+  ],
+  "research": {"parent": "digger-t3", "requirements": ["silicon/9000", "titanium/6000", "thorium/4000", "plastanium/2500"]}
+}
