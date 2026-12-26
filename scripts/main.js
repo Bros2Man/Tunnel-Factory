@@ -14,6 +14,8 @@ var TAG = "tunnel-digger-roof";
 var jobs = [];      // digging queues: several units, one path
 var roof = [];      // dug tiles, drawn half transparent
 var roofKeys = {};
+var roofChunks = {};
+var viewBounds = null;
 var plan = null;    // path being drawn
 var press = null;
 var tracks = {};    // unit id -> how far its tracks have rolled
@@ -82,12 +84,16 @@ function addRoof(x, y, name){
   var block = Vars.content.block(name);
   if(block == null) return false;
   roofKeys[key] = true;
-  roof.push({x: x, y: y, block: block});
+  var entry = {x: x, y: y, block: block};
+  roof.push(entry);
+  var chunk = Math.floor(x / 16) + "," + Math.floor(y / 16);
+  if(roofChunks[chunk] == null) roofChunks[chunk] = [];
+  roofChunks[chunk].push(entry);
   return true;
 }
 Events.on(WorldLoadEvent, function(e){
-  jobs = []; roof = []; roofKeys = {}; plan = null; tracks = {};
-  wear = {}; good = {};
+  jobs = []; roof = []; roofKeys = {}; roofChunks = {}; plan = null; tracks = {};
+  wear = {};
   String(Vars.state.rules.tags.get(WEAR, "")).split(";").forEach(function(s){
     var p = s.split(",");
     if(p.length == 3) wear[Number(p[0])] = Number(p[2]);
@@ -200,6 +206,16 @@ function addPoint(x, y){
   var max = 0;
   plan.units.forEach(function(u){ if(profileOf(u) != null) max += leftOf(u); });
   if(plan.join != null) max += capacity(plan.join);
+  if(plan.edit != null){
+    var ix = -1;
+    for(var k = 0; k < plan.path.length; k++) if(plan.path[k].x == x && plan.path[k].y == y){ ix = k; break; }
+    if(ix >= 0){
+      if(ix < plan.edit.step + 1){ toast("Already drilled or in progress"); return; }
+      plan.path = plan.path.slice(0, ix + 1);
+      return;
+    }
+    max = capacity(plan.edit);
+  }
   if(plan.path.length == 0){
     var other = jobAt(x, y);
     if(other != null){
@@ -234,8 +250,10 @@ function addPoint(x, y){
   var cx = last.x, cy = last.y;
   var xFirst = Math.abs(x - cx) >= Math.abs(y - cy);
   while(plan.path.length < max && (cx != x || cy != y)){
-    if(cx != x && (xFirst || cy == y)) cx += x > cx ? 1 : -1;
-    else cy += y > cy ? 1 : -1;
+    var nx = cx, ny = cy;
+    if(cx != x && (xFirst || cy == y)) nx += x > cx ? 1 : -1;
+    else ny += y > cy ? 1 : -1;
+    cx = nx; cy = ny;
     if(!canPath(cx, cy) || inPath(cx, cy)) break;
     plan.path.push({x: cx, y: cy});
   }
@@ -245,7 +263,6 @@ function startPlan(){
   var units = selectedDiggers().sort(byTier);
   if(units.length == 0){ toast("Select diggers first"); return; }
   if(Vars.net.client()){ toast("Only the host can dig"); return; }
-  release(units);
   var length = 0;
   units.forEach(function(u){ length += leftOf(u); });
   plan = {unit: units[0], units: units, path: []};
@@ -254,10 +271,49 @@ function startPlan(){
   Vars.control.input.block = null;
   toast(units.length + " digger(s), path up to " + length + " tiles. Draw, then DIG");
 }
+function checkPlan(){
+  if(plan == null || plan.path.length == 0) return "Draw a path first";
+  var u = plan.unit, p = profileOf(u);
+  if(p == null || !alive(u)) return "Digger unavailable";
+  if(plan.edit != null || plan.join != null) return null;
+  var first = plan.path[0], dx = first.x - plan.ex, dy = first.y - plan.ey;
+  var half = lengthOf(u) / 2, shift = p.width % 2 == 0 ? 4 : 0;
+  var sx = plan.ex * 8 - dx * (half - 3) + (dy != 0 ? shift : 0);
+  var sy = plan.ey * 8 - dy * (half - 3) + (dx != 0 ? shift : 0);
+  var back = Vars.world.tileWorld(sx, sy), behind = back != null && !back.solid();
+  if(findRoute(u, behind ? Math.round(sx / 8) : plan.ex, behind ? Math.round(sy / 8) : plan.ey) == null)
+    return "Passage too narrow for this digger";
+  return null;
+}
+function editPlan(){
+  var units = selectedDiggers();
+  var job = null;
+  for(var i = 0; i < jobs.length && job == null; i++){
+    if(jobs[i].units.some(function(u){ return units.indexOf(u) >= 0; })) job = jobs[i];
+  }
+  if(job == null){ toast("Select a working digger first"); return; }
+  if(Vars.net.client()){ toast("Only the host can dig"); return; }
+  var editor = job.units[0];
+  plan = {unit: editor, units: [editor], path: job.path.slice(), ex: job.ex, ey: job.ey, edit: job};
+  press = null;
+  Vars.control.input.commandMode = false;
+  Vars.control.input.block = null;
+  toast("Tap a future tile to shorten the path, then extend and press DIG");
+}
 function confirmPlan(){
   if(plan == null || plan.path.length == 0){ toast("Draw a path first"); return; }
+  var problem = checkPlan();
+  if(problem != null){ toast(problem); return; }
+  if(plan.edit != null){
+    if(jobs.indexOf(plan.edit) < 0){ toast("That job has finished"); plan = null; return; }
+    if(plan.path.length <= plan.edit.step){ toast("The drill has passed this edit"); return; }
+    plan.edit.path = plan.path.slice();
+    plan = null;
+    return;
+  }
   var units = plan.units.filter(alive);
   if(units.length > 0){
+    release(units);
     var target = plan.join != null && jobs.indexOf(plan.join) >= 0 ? plan.join : null;
     var extra = [];
     if(target != null){
@@ -284,21 +340,122 @@ function confirmPlan(){
   plan = null;
 }
 
-Events.on(ClientLoadEvent, function(e){
-  Vars.ui.hudGroup.fill(cons(function(t){
+var hudScale = 100;
+var hudX = 0, hudY = -1, hudPanel = null, hudCells = [];
+var hudHeaderCell = null, hudGripCell = null, hudGripImage = null;
+var hudCollapsed = false, hudReopen = null;
+function updateReopen(){
+  if(hudReopen == null || hudPanel == null) return;
+  hudReopen.pack();
+  var right = hudX + hudPanel.getWidth() / 2 > Core.scene.getWidth() / 2;
+  var x = right ? hudX + hudPanel.getWidth() - hudReopen.getWidth() : hudX;
+  var y = hudY + hudPanel.getHeight() - hudReopen.getHeight();
+  hudReopen.setPosition(Math.max(0, Math.min(x, Core.scene.getWidth() - hudReopen.getWidth())),
+    Math.max(0, Math.min(y, Core.scene.getHeight() - hudReopen.getHeight())));
+}
+function saveHud(){
+  Core.settings.put("tunnel-factory-hud-scale", String(hudScale));
+  Core.settings.put("tunnel-factory-hud-x", String(Math.round(hudX)));
+  Core.settings.put("tunnel-factory-hud-y", String(Math.round(hudY)));
+}
+function placeHud(){
+  if(hudPanel == null) return;
+  hudPanel.pack();
+  var w = Core.scene.getWidth(), h = Core.scene.getHeight();
+  if(hudY < 0) hudY = Math.round((h - hudPanel.getHeight()) / 2);
+  hudX = Math.max(0, Math.min(hudX, w - hudPanel.getWidth()));
+  hudY = Math.max(0, Math.min(hudY, h - hudPanel.getHeight()));
+  hudPanel.setPosition(hudX, hudY);
+  updateReopen();
+}
+function rebuildHud(){
+    var t = hudPanel, s = hudScale / 100;
+    t.clearChildren();
+    hudCells = [];
     t.left();
-    t.visibility = function(){ return Vars.state.isGame() && (plan != null || selectedDigger() != null); };
-    t.button("PATH", run(startPlan)).size(120, 54).row();
-    t.button("DIG", run(confirmPlan)).size(120, 54).disabled(boolf(function(b){ return plan == null; })).row();
-    t.button("CANCEL", run(function(){
-      release(plan != null ? plan.units : selectedDiggers());
+    t.background(Packages.mindustry.gen.Tex.pane);
+    t.margin(4 * s);
+    t.visibility = function(){ return !hudCollapsed && Vars.state.isGame() && (plan != null || selectedDigger() != null); };
+    function size(cell){
+      hudCells.push(cell);
+      cell.get().getLabel().setFontScale(Math.min(1, s * 0.85));
+      return cell.size(120 * s, 54 * s);
+    }
+    function handle(actor, resizing){
+      var drag = null;
+      actor.touchable = Packages.arc.scene.event.Touchable.enabled;
+      actor.addListener(new JavaAdapter(Packages.arc.scene.event.InputListener, {
+        touchDown: function(e, x, y, pointer, button){
+          if(pointer != 0) return false;
+          e.stop();
+          drag = {x: e.stageX, y: e.stageY, px: hudX, py: hudY, scale: hudScale,
+            right: Core.scene.getWidth() - hudX - t.getWidth() < 12,
+            top: Core.scene.getHeight() - hudY - t.getHeight() < 12};
+          return true;
+        },
+        touchDragged: function(e, x, y, pointer){
+          if(drag == null || pointer != 0) return;
+          var dx = e.stageX - drag.x, dy = e.stageY - drag.y;
+          if(dx * dx + dy * dy >= 36) drag.moved = true;
+          if(resizing){
+            var delta = (drag.right ? -dx : dx) + (drag.top ? -dy : dy);
+            hudScale = Math.max(60, Math.min(150, Math.round((drag.scale + delta * 0.3) / 5) * 5));
+            hudCells.forEach(function(c){
+              c.size(120 * hudScale / 100, 54 * hudScale / 100);
+              c.get().getLabel().setFontScale(Math.min(1, hudScale / 100 * 0.85));
+            });
+            hudTitle.setFontScale(Math.min(1, hudScale / 100) * 0.75);
+            hudHeaderCell.size(120 * hudScale / 100, 22 * hudScale / 100);
+            hudTitleCell.size(98 * hudScale / 100, 22 * hudScale / 100);
+            hudGripCell.size(22 * hudScale / 100, 22 * hudScale / 100);
+            hudGripImage.size(12 * hudScale / 100);
+            t.margin(4 * hudScale / 100);
+            t.invalidateHierarchy(); t.pack();
+            hudX = drag.right ? Core.scene.getWidth() - t.getWidth() : drag.px;
+            hudY = drag.top ? Core.scene.getHeight() - t.getHeight() : drag.py;
+          }else{
+            hudX = Math.round(drag.px + dx); hudY = Math.max(0, Math.round(drag.py + dy));
+          }
+          placeHud();
+        },
+        touchUp: function(e, x, y, pointer, button){
+          if(pointer == 0 && drag != null){
+            if(resizing && !drag.moved && Math.abs(e.stageX - drag.x) < 6 && Math.abs(e.stageY - drag.y) < 6){
+              hudCollapsed = true;
+              updateReopen();
+            }
+            drag = null; saveHud();
+          }
+        }
+      }));
+    }
+    var header = new Packages.arc.scene.ui.layout.Table();
+    hudHeaderCell = t.add(header).size(120 * s, 22 * s);
+    hudHeaderCell.row();
+    var hudTitleCell = header.add("Tunnel Factory").size(98 * s, 22 * s).left();
+    var hudTitle = hudTitleCell.get();
+    hudTitle.setFontScale(Math.min(1, s) * 0.75);
+    var grip = new Packages.arc.scene.ui.layout.Table();
+    grip.background(Packages.mindustry.gen.Tex.button);
+    hudGripImage = grip.image(Packages.mindustry.gen.Icon.cancelSmall).size(12 * s).fill();
+    hudGripCell = header.add(grip).size(22 * s, 22 * s).fill();
+    handle(header, false);
+    handle(grip, true);
+    size(t.button("PATH", run(startPlan))).row();
+    size(t.button("EDIT", run(editPlan))).row();
+    size(t.button("DIG", run(confirmPlan))).disabled(boolf(function(b){ return plan == null; })).row();
+    size(t.button("CANCEL", run(function(){
+      if(plan == null) release(selectedDiggers());
       plan = null;
-    })).size(120, 54).row();
-    t.button("INFO", run(function(){
+    }))).row();
+    size(t.button("INFO", run(function(){
       var u = selectedDigger();
-      if(u != null) Vars.ui.content.show(u.type);
-    })).size(120, 54).row();
-    t.button("DELETE", run(function(){
+      var status = null;
+      for(var i = 0; i < jobs.length; i++) if(jobs[i].units.indexOf(u) >= 0) status = jobs[i].blocked;
+      if(status) toast(status);
+      else if(u != null) Vars.ui.content.show(u.type);
+    }))).row();
+    size(t.button("DELETE", run(function(){
       var units = selectedDiggers();
       if(units.length == 0) return;
       if(Vars.net.client()){ toast("Only the host can delete"); return; }
@@ -307,8 +464,21 @@ Events.on(ClientLoadEvent, function(e){
         plan = null;
         units.forEach(function(u){ if(alive(u)) Call.unitDespawn(u); });
       }));
-    })).size(120, 54);
-  }));
+    }))).row();
+    placeHud();
+}
+Events.on(ClientLoadEvent, function(e){
+  hudScale = Math.max(60, Math.min(150, parseInt(Core.settings.getString("tunnel-factory-hud-scale", "100"), 10) || 100));
+  hudX = parseInt(Core.settings.getString("tunnel-factory-hud-x", "0"), 10) || 0;
+  hudY = parseInt(Core.settings.getString("tunnel-factory-hud-y", "-1"), 10);
+  if(isNaN(hudY)) hudY = -1;
+  hudPanel = new Packages.arc.scene.ui.layout.Table();
+  Vars.ui.hudGroup.addChild(hudPanel);
+  hudReopen = new Packages.arc.scene.ui.layout.Table();
+  hudReopen.button(">", run(function(){ hudCollapsed = false; placeHud(); })).size(32, 32);
+  hudReopen.visibility = function(){ return hudCollapsed && Vars.state.isGame() && (plan != null || selectedDigger() != null); };
+  Vars.ui.hudGroup.addChild(hudReopen);
+  rebuildHud();
 });
 
 function readTaps(){
@@ -325,6 +495,10 @@ function readTaps(){
     if(!press.ui && !press.moved){
       var v = Core.camera.unproject(press.lx, press.ly);
       addPoint(Math.round(v.x / 8), Math.round(v.y / 8));
+      if(plan != null){
+        plan.problem = plan.path.length > 0 ? checkPlan() : null;
+        if(plan.problem != null) toast(plan.problem);
+      }
     }
     press = null;
   }
@@ -364,6 +538,7 @@ function lineClear(x0, y0, x, y, w){
 // (x, y) is the lower-left tile of an n x n body
 function search(sx, sy, gx, gy, n){
   var W = Vars.world.width();
+  var H = Vars.world.height();
   function free(x, y){
     var near = Math.abs(x - sx) + Math.abs(y - sy) <= n || Math.abs(x - gx) + Math.abs(y - gy) <= n;
     var size = near ? 1 : n;
@@ -375,22 +550,53 @@ function search(sx, sy, gx, gy, n){
     }
     return true;
   }
-  var queue = [[sx, sy, null]], seen = {};
-  seen[sx + sy * W] = true;
+  // A* prioritizes tiles closest to the goal. The heap avoids scanning the frontier.
+  var heap = [], best = {}, closed = {}, visited = 0;
+  function heuristic(x, y){ return Math.max(Math.abs(gx - x), Math.abs(gy - y)); }
+  function before(a, b){ return a.f < b.f || (a.f == b.f && a.h < b.h); }
+  function push(node){
+    var i = heap.length; heap.push(node);
+    while(i > 0){
+      var p = Math.floor((i - 1) / 2);
+      if(!before(node, heap[p])) break;
+      heap[i] = heap[p]; i = p;
+    }
+    heap[i] = node;
+  }
+  function pop(){
+    var first = heap[0], last = heap.pop();
+    if(heap.length == 0) return first;
+    var i = 0;
+    while(i * 2 + 1 < heap.length){
+      var c = i * 2 + 1;
+      if(c + 1 < heap.length && before(heap[c + 1], heap[c])) c++;
+      if(!before(heap[c], last)) break;
+      heap[i] = heap[c]; i = c;
+    }
+    heap[i] = last; return first;
+  }
+  if(sx < 0 || sy < 0 || gx < 0 || gy < 0 || sx >= W || gx >= W || sy >= H || gy >= H) return null;
+  var h0 = heuristic(sx, sy);
+  push({x: sx, y: sy, g: 0, h: h0, f: h0, parent: null});
+  best[sx + sy * W] = 0;
   var dirs = [[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
-  for(var h = 0; h < queue.length && h < 40000; h++){
-    var c = queue[h];
-    if(c[0] == gx && c[1] == gy){
+  while(heap.length > 0 && visited < 40000){
+    var c = pop(), ck = c.x + c.y * W;
+    if(closed[ck] || best[ck] != c.g) continue;
+    closed[ck] = true; visited++;
+    if(c.x == gx && c.y == gy){
       var out = [], off = (n - 1) * 4;
-      while(c != null){ out.unshift({x: c[0] * 8 + off, y: c[1] * 8 + off}); c = c[2]; }
+      while(c != null){ out.push({x: c.x * 8 + off, y: c.y * 8 + off}); c = c.parent; }
+      out.reverse();
       return out;
     }
     for(var i = 0; i < 8; i++){
-      var x = c[0] + dirs[i][0], y = c[1] + dirs[i][1], key = x + y * W;
-      if(seen[key] || !free(x, y)) continue;
-      if(i > 3 && (!free(x, c[1]) || !free(c[0], y))) continue;
-      seen[key] = true;
-      queue.push([x, y, c]);
+      var x = c.x + dirs[i][0], y = c.y + dirs[i][1], key = x + y * W, g = c.g + 1;
+      if(x < 0 || y < 0 || x >= W || y >= H || closed[key] || (best[key] != null && best[key] <= g) || !free(x, y)) continue;
+      if(i > 3 && (!free(x, c.y) || !free(c.x, y))) continue;
+      best[key] = g;
+      var h = heuristic(x, y);
+      push({x: x, y: y, g: g, h: h, f: g + h, parent: c});
     }
   }
   return null;
@@ -427,10 +633,7 @@ function advance(job, i, half, shift){
   var tile = job.path[i], next = job.path[i + 1];
   var prev = i == 0 ? {x: job.ex, y: job.ey} : job.path[i - 1];
   var nx = next.x - tile.x, ny = next.y - tile.y;
-  // at a turn, go round through the corner tile
-  if(nx != tile.x - prev.x || ny != tile.y - prev.y){
-    job.route.push({x: tile.x * 8 + (ny != 0 ? shift : 0), y: tile.y * 8 + (nx != 0 ? shift : 0)});
-  }
+  // Keep the centre behind the next rock face even at a turn.
   job.route.push({x: (tile.x + next.x) * 4 - nx * (half - 1) + (ny != 0 ? shift : 0),
                   y: (tile.y + next.y) * 4 - ny * (half - 1) + (nx != 0 ? shift : 0)});
 }
@@ -443,11 +646,13 @@ function updateJob(job){
     if(jobs[w].units.length > 0 && conflicts(jobs[w], job) && jobs[w].path.length > 0){
       job.units.forEach(hold);
       job.route = null; job.wait = 0; job.drilling = false;
+      job.blocked = "Waiting for the earlier team";
       return true;
     }
   }
   for(var k = 1; k < job.units.length; k++) hold(job.units[k]);
   var u = job.units[0], p = profileOf(u);
+  if(job.retry > 0){ job.retry -= Time.delta; return true; }
   var half = lengthOf(u) / 2, shift = p.width % 2 == 0 ? 4 : 0;
   if(job.current != u){
     job.current = u; job.step = 0; job.timer = 0; job.route = null; job.wait = 0; job.drilling = false;
@@ -475,7 +680,12 @@ function updateJob(job){
     var sy = job.ey * 8 - fy * (half - 3) + (fx != 0 ? shift : 0);
     var back = Vars.world.tileWorld(sx, sy), behind = back != null && !back.solid();
     var found = findRoute(u, behind ? Math.round(sx / 8) : job.ex, behind ? Math.round(sy / 8) : job.ey);
-    if(found == null){ toast("Passage too narrow for this digger"); return false; }
+    if(found == null){
+      if(job.blocked == null) toast("Passage too narrow for this digger");
+      job.blocked = "Passage too narrow for this digger"; job.retry = 120;
+      return true;
+    }
+    job.blocked = null;
     if(behind) found.pop();
     found.push({x: sx, y: sy, rev: !behind});
     job.route = found;
@@ -489,7 +699,8 @@ function updateJob(job){
   hold(u);
   u.elevation = 0.3;
   if(job.at < job.route.length){
-    if(drive(u, job.route[job.at].x, job.route[job.at].y, job.route[job.at].rev)) job.at++;
+    var waypoint = job.route[job.at];
+    if(drive(u, waypoint.x, waypoint.y, waypoint.rev)) job.at++;
     return true;
   }
   var aim = Angles.angle(dx, dy);
@@ -531,80 +742,6 @@ function updateJob(job){
 // ---------- body collision: the game only knows a small circle ----------
 function tierNo(u){ return Number(String(u.type.name).substring(PREFIX.length)); }
 function byTier(a, b){ return tierNo(b) - tierNo(a); }
-function widthOf(u){ return [0, 8, 12, 24, 32, 40][tierNo(u)]; }
-function circles(u){
-  var len = lengthOf(u), w = widthOf(u), n = Math.max(2, Math.ceil(len / w) + 1), out = [];
-  for(var i = 0; i < n; i++){
-    var o = -(len - w) / 2 + (len - w) * i / (n - 1);
-    out.push({x: u.x + Mathf.cosDeg(u.rotation) * o, y: u.y + Mathf.sinDeg(u.rotation) * o, r: w * 0.48});
-  }
-  return out;
-}
-function working(u){ return jobs.some(function(q){ return q.current == u && q.route != null; }); }
-function unstick(u){
-  var cx = Math.round(u.x / 8), cy = Math.round(u.y / 8);
-  var here = Vars.world.tile(cx, cy);
-  if(here == null || !here.solid()) return;
-  for(var r = 1; r <= 8; r++){
-    for(var x = -r; x <= r; x++){
-      for(var y = -r; y <= r; y++){
-        var t = Vars.world.tile(cx + x, cy + y);
-        if(t != null && !t.solid()){ u.set(t.worldx(), t.worldy()); return; }
-      }
-    }
-  }
-}
-function separate(){
-  var all = [];
-  Groups.unit.each(function(u){ if(profileOf(u) != null && alive(u)) all.push(u); });
-  all.forEach(function(u){ if(!working(u)){ u.elevation = 0; unstick(u); } });
-  for(var i = 0; i < all.length; i++){
-    for(var j = i + 1; j < all.length; j++){
-      var a = all[i], b = all[j];
-      if(!a.within(b, (lengthOf(a) + lengthOf(b)) / 2)) continue;
-      var fa = working(a), fb = working(b);
-      if(fa && fb) continue;
-      var best = 0, px = 0, py = 0, cb = circles(b);
-      circles(a).forEach(function(p){
-        cb.forEach(function(q){
-          var d = Mathf.dst(p.x, p.y, q.x, q.y), over = p.r + q.r - d;
-          if(over > best){ best = over; px = d > 0.01 ? (q.x - p.x) / d : 1; py = d > 0.01 ? (q.y - p.y) / d : 0; }
-        });
-      });
-      if(best <= 0) continue;
-      var step = Math.min(best, 0.8 * Time.delta);
-      if(!fa) a.move(-px * step * (fb ? 1 : 0.5), -py * step * (fb ? 1 : 0.5));
-      if(!fb) b.move(px * step * (fa ? 1 : 0.5), py * step * (fa ? 1 : 0.5));
-    }
-  }
-}
-
-// a digger may not squeeze between mountain walls narrower than its tunnel
-function fits(x, y, n){
-  var fx = x / 8 - (n - 1) / 2, fy = y / 8 - (n - 1) / 2;
-  var xs = [Math.floor(fx), Math.ceil(fx)], ys = [Math.floor(fy), Math.ceil(fy)];
-  return xs.some(function(x0){ return ys.some(function(y0){
-    for(var a = 0; a < n; a++){
-      for(var b = 0; b < n; b++){
-        var t = Vars.world.tile(x0 + a, y0 + b);
-        if(t == null || isRock(t)) return false;
-      }
-    }
-    return true;
-  }); });
-}
-function keepOut(){
-  Groups.unit.each(function(u){
-    if(profileOf(u) == null || !alive(u)) return;
-    if(working(u)){ delete good[u.id]; return; }
-    var last = good[u.id];
-    if(fits(u.x, u.y, profileOf(u).width)) good[u.id] = {x: u.x, y: u.y};
-    else if(last != null && u.dst(last.x, last.y) < 12){
-      u.set(last.x, last.y);
-      u.vel.setZero();
-    }
-  });
-}
 var failed = false;
 function safely(f){
   try{ f(); }catch(err){
@@ -618,8 +755,6 @@ Events.run(Trigger.update, function(){ safely(function(){
   if(!Vars.headless) readTaps();
   if(Vars.state.isPaused() || Vars.net.client()) return;
   jobs = jobs.filter(updateJob);
-  separate();
-  keepOut();
   // diggers left hovering (after a reload) land again
   Groups.unit.each(function(d){
     if(profileOf(d) == null || d.elevation <= 0) return;
@@ -643,16 +778,29 @@ function cross(x, y){
 Events.run(Trigger.draw, function(){ safely(function(){
   // half transparent rock above conveyors
   Draw.z(Layer.blockOver + 1);
-  roof.forEach(function(r){
+  if(viewBounds == null) viewBounds = new Packages.arc.math.geom.Rect();
+  Core.camera.bounds(viewBounds);
+  var minX = Math.floor(viewBounds.x / 128), maxX = Math.floor((viewBounds.x + viewBounds.width) / 128);
+  var minY = Math.floor(viewBounds.y / 128), maxY = Math.floor((viewBounds.y + viewBounds.height) / 128);
+  function drawRoof(r){
     var t = Vars.world.tile(r.x, r.y);
     if(t == null || isRock(t)) return;
     Draw.color(0.85, 0.85, 0.85, t.build != null ? 0.4 : 0.62);
     r.block.drawBase(t);
-  });
+  }
+  for(var rx = minX; rx <= maxX; rx++) for(var ry = minY; ry <= maxY; ry++){
+    var chunk = roofChunks[rx + "," + ry];
+    if(chunk != null) chunk.forEach(drawRoof);
+  }
   Draw.reset();
 
   Groups.unit.each(function(d){
     if(profileOf(d) == null) return;
+    if(viewBounds != null && (d.x < viewBounds.x - 80 || d.x > viewBounds.x + viewBounds.width + 80 ||
+      d.y < viewBounds.y - 80 || d.y > viewBounds.y + viewBounds.height + 80)){
+      delete tracks[d.id];
+      return;
+    }
     var drilling = d.isShooting || jobs.some(function(q){ return q.current == d && q.drilling; });
     // tracks roll with the distance really covered, backwards when reversing
     var t = tracks[d.id];
@@ -671,7 +819,10 @@ Events.run(Trigger.draw, function(){ safely(function(){
       Draw.z(Layer.groundUnit + 0.4);
       Draw.rect(Core.atlas.find(String(d.type.name) + "-track" + (((step % 4) + 4) % 4)), d.x, d.y, d.rotation - 90);
     }
-    var frame = drilling ? Math.floor(Time.time / 3) % 8 : Math.floor(Time.time / 5) % 8;
+    var dxCam = d.x - Core.camera.position.x, dyCam = d.y - Core.camera.position.y;
+    var distant = dxCam * dxCam + dyCam * dyCam > 400 * 400;
+    var frame = distant ? Math.floor(Time.time / 12) % 8 :
+      (drilling ? Math.floor(Time.time / 3) % 8 : Math.floor(Time.time / 5) % 8);
     if(!drilling && !driving) return;
     if(drilling && tierNo(d) == 5){
       Draw.z(Layer.groundUnit + 0.6);
@@ -700,6 +851,14 @@ Events.run(Trigger.draw, function(){ safely(function(){
       }
     }
   });
+  // Draw the chassis above the rock, leaving the tracks under the rock mask.
+  Draw.reset();
+  Draw.z(Layer.groundUnit + 1.1);
+  jobs.forEach(function(q){
+    var d = q.current;
+    if(q.route == null || !alive(d) || profileOf(d) == null) return;
+    Draw.rect(Core.atlas.find(String(d.type.name) + "-body"), d.x, d.y, d.rotation - 90);
+  });
   Draw.reset();
 
   Draw.z(Layer.overlayUI);
@@ -722,7 +881,7 @@ Events.run(Trigger.draw, function(){ safely(function(){
       }
     }
     drawTunnel(tunnelTiles(plan.units, plan.path, plan.ex, plan.ey, 0));
-    plan.path.forEach(function(p){ box(p.x, p.y, Color.white); });
+    plan.path.forEach(function(p){ box(p.x, p.y, plan.problem != null ? Pal.remove : Color.white); });
     Draw.color();
   }
   // cursor: square on rock, red cross on anything else
@@ -764,6 +923,7 @@ Events.on(ClientLoadEvent, function(e){
      type.legRegion, type.baseRegion].forEach(function(r){ if(r) r.scale = 0.5; });
     for(var f = 0; f < 8; f++) Core.atlas.find(PREFIX + n + "-anim" + f).scale = 0.5;
     for(var g = 0; g < 4; g++) Core.atlas.find(PREFIX + n + "-track" + g).scale = 0.5;
+    Core.atlas.find(PREFIX + n + "-body").scale = 0.5;
     var bit = Core.atlas.find("tunnel-digger-drill-t" + n);
     bit.scale = 0.5;
     if(n == 5) for(var h = 0; h < 4; h++) Core.atlas.find(PREFIX + n + "-bolt" + h).scale = 0.5;
